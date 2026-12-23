@@ -8,6 +8,10 @@ from inverted_index_gcp import InvertedIndex
 from posting_reader import read_posting_list
 from tokenizer import tokenize
 
+# BM25 parameters, the defaults from Assignment 4.
+K1 = 1.5
+B = 0.75
+
 
 class SearchEngine:
     def __init__(self, data_dir):
@@ -18,8 +22,13 @@ class SearchEngine:
         self.index = InvertedIndex.read_index(self.postings_dir, 'index')
         self.doc_ids = np.load(data_dir / 'doc_ids.npy')
         self.doc_norms = np.load(data_dir / 'doc_norms.npy')
+        doc_lengths = np.load(data_dir / 'doc_lengths.npy')
+        # The part of the BM25 denominator that depends only on the article.
+        self.bm25_length_norms = K1 * (1 - B + B * doc_lengths / doc_lengths.mean())
         self.title_offsets = np.load(data_dir / 'title_offsets.npy')
         self.titles = (data_dir / 'titles.bin').read_bytes()
+        self.pageranks = np.load(data_dir / 'pageranks.npy')
+        self.pageviews = np.load(data_dir / 'pageviews.npy')
         self.n_docs = len(self.doc_ids)
         # row_of[doc_id] is the article's row in the arrays above.
         self.row_of = np.zeros(self.doc_ids[-1] + 1, dtype=np.int32)
@@ -54,12 +63,51 @@ class SearchEngine:
             scores[self.row_of[ids]] += query_weight * tfs * idf
 
         found = np.flatnonzero(scores)
-        if len(found) == 0:
-            return []
         cosine = scores[found] / (self.doc_norms[found] * np.sqrt(query_squared_norm))
-        if len(found) > n:
+        return self._best(found, cosine, n)
+
+    def search(self, query, n=100):
+        """ The main search. Ranks articles by the BM25 score of their body.
+        Returns:
+        --------
+          list of up to n (wiki_id, title), from best to worst.
+        """
+        scores = self._bm25_body(tokenize(query))
+        found = np.flatnonzero(scores)
+        return self._best(found, scores[found], n)
+
+    def _bm25_body(self, tokens):
+        """ Returns an array with the BM25 score of every article. """
+        scores = np.zeros(self.n_docs)
+        for word in tokens:
+            if word not in self.index.posting_locs:
+                continue
+            df = self.index.df[word]
+            idf = np.log((self.n_docs - df + 0.5) / (df + 0.5) + 1)
+            ids, tfs = read_posting_list(self.postings_dir, self.index.posting_locs[word], df)
+            rows = self.row_of[ids]
+            scores[rows] += idf * tfs * (K1 + 1) / (tfs + self.bm25_length_norms[rows])
+        return scores
+
+    def _best(self, rows, scores, n):
+        """ Returns the n articles with the highest scores as (wiki_id, title). """
+        if len(rows) > n:
             # Pick the n best without sorting millions of scores.
-            best = np.argpartition(-cosine, n)[:n]
-            found, cosine = found[best], cosine[best]
-        order = np.argsort(-cosine, kind='stable')
-        return [(str(self.doc_ids[row]), self.title(row)) for row in found[order]]
+            best = np.argpartition(-scores, n)[:n]
+            rows, scores = rows[best], scores[best]
+        order = np.argsort(-scores, kind='stable')
+        return [(str(self.doc_ids[row]), self.title(row)) for row in rows[order]]
+
+    def get_pagerank(self, wiki_ids):
+        """ Returns a list with the PageRank of each article. """
+        return self._values_of(wiki_ids, self.pageranks)
+
+    def get_pageview(self, wiki_ids):
+        """ Returns a list with the August 2021 page views of each article. """
+        return self._values_of(wiki_ids, self.pageviews)
+
+    def _values_of(self, wiki_ids, values):
+        """ Looks up articles by id. An id that is not in the corpus gets 0. """
+        ids = np.array(wiki_ids, dtype=np.int64)
+        rows = np.minimum(np.searchsorted(self.doc_ids, ids), self.n_docs - 1)
+        return np.where(self.doc_ids[rows] == ids, values[rows], 0).tolist()

@@ -37,8 +37,7 @@ def search():
     if len(query) == 0:
       return jsonify(res)
     # BEGIN SOLUTION
-    # First version: the same ranking as search_body. To be improved.
-    res = engine.search_body(query)
+    res = engine.search(query)
     # END SOLUTION
     return jsonify(res)
 
@@ -148,7 +147,7 @@ def get_pagerank():
     if len(wiki_ids) == 0:
       return jsonify(res)
     # BEGIN SOLUTION
-
+    res = engine.get_pagerank(wiki_ids)
     # END SOLUTION
     return jsonify(res)
 
@@ -175,7 +174,7 @@ def get_pageview():
     if len(wiki_ids) == 0:
       return jsonify(res)
     # BEGIN SOLUTION
-
+    res = engine.get_pageview(wiki_ids)
     # END SOLUTION
     return jsonify(res)
 
