@@ -10,14 +10,14 @@ from inverted_index_gcp import InvertedIndex
 from posting_reader import read_posting_list
 from tokenizer import tokenize
 
-# The settings of search(). experiments.py compares other values.
+# The settings of search(), chosen by experiments.py on the training queries.
 SETTINGS = {
-    'k1': 1.5, 'b': 0.75,           # BM25 parameters for the body
-    'title': 0, 'anchor': 0,        # weights of the BM25 scores of title and anchor text
-    'pagerank': 0, 'pageview': 0,   # weights of log10(1 + value)
-    'stem': False,                  # also match other forms of the query words
-    'coverage': 0,                  # how much to prefer bodies that have more of the query words
-    'title_match': 0,               # bonus for every query word in the title after the first
+    'k1': 1.5, 'b': 0.25,           # BM25 parameters for the body
+    'title': 0.6, 'anchor': 0,      # weights of the BM25 scores of title and anchor text
+    'pagerank': 2, 'pageview': 2,   # weights of log10(1 + value)
+    'stem': True,                   # also match other forms of the query words
+    'coverage': 0.5,                # how much to prefer bodies that have more of the query words
+    'title_match': 1,               # bonus for every query word in the title after the first
 }
 # BM25 parameters for title and anchor text, the defaults from Assignment 4.
 FIELD_K1 = 1.5
