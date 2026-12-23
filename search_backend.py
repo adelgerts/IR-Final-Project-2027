@@ -1,16 +1,25 @@
 """ The search engine itself. search_frontend.py calls it to answer queries. """
+import pickle
 from collections import Counter
 from pathlib import Path
 
 import numpy as np
+from nltk.stem.porter import PorterStemmer
 
 from inverted_index_gcp import InvertedIndex
 from posting_reader import read_posting_list
 from tokenizer import tokenize
 
-# BM25 parameters, the defaults from Assignment 4.
-K1 = 1.5
-B = 0.75
+# The settings of search(). experiments.py compares other values.
+SETTINGS = {
+    'k1': 1.5, 'b': 0.75,           # BM25 parameters for the body
+    'title': 0, 'anchor': 0,        # weights of the BM25 scores of title and anchor text
+    'pagerank': 0, 'pageview': 0,   # weights of log10(1 + value)
+    'stem': False,                  # also match other forms of the query words
+}
+# BM25 parameters for title and anchor text, the defaults from Assignment 4.
+FIELD_K1 = 1.5
+FIELD_B = 0.75
 
 
 class SearchEngine:
@@ -23,13 +32,22 @@ class SearchEngine:
                         for name, path in self.dirs.items()}
         self.doc_ids = np.load(data_dir / 'doc_ids.npy')
         self.doc_norms = np.load(data_dir / 'doc_norms.npy')
-        doc_lengths = np.load(data_dir / 'doc_lengths.npy')
-        # The part of the BM25 denominator that depends only on the article.
-        self.bm25_length_norms = K1 * (1 - B + B * doc_lengths / doc_lengths.mean())
+        # Number of words of every article in each index, relative to the average.
+        self.relative_lengths = {}
+        for name, file_name in (('title', 'title_lengths.npy'), ('anchor', 'anchor_lengths.npy'),
+                                ('body', 'doc_lengths.npy')):
+            lengths = np.load(data_dir / file_name)
+            self.relative_lengths[name] = lengths / lengths.mean()
+        # stem -> all the words in the body index that have it
+        with open(data_dir / 'stem_groups.pkl', 'rb') as f:
+            self.stem_groups = pickle.load(f)
+        self.stem = PorterStemmer().stem
         self.title_offsets = np.load(data_dir / 'title_offsets.npy')
         self.titles = (data_dir / 'titles.bin').read_bytes()
         self.pageranks = np.load(data_dir / 'pageranks.npy')
         self.pageviews = np.load(data_dir / 'pageviews.npy')
+        self.log_pageranks = np.log10(1 + self.pageranks)
+        self.log_pageviews = np.log10(1 + self.pageviews)
         self.n_docs = len(self.doc_ids)
         # row_of[doc_id] is the article's row in the arrays above.
         self.row_of = np.zeros(self.doc_ids[-1] + 1, dtype=np.int32)
@@ -100,25 +118,54 @@ class SearchEngine:
         found = np.flatnonzero(counts)
         return self._best(found, counts[found], len(found))
 
-    def search(self, query, n=100):
-        """ The main search. Ranks articles by the BM25 score of their body.
+    def search(self, query, n=100, **changes):
+        """ The main search. The score of an article is the BM25 score of its body
+            plus the weighted scores of its title, anchor text, PageRank and page
+            views. Only articles that match a query word are returned.
+        Parameters:
+        -----------
+          changes: values to use instead of the ones in SETTINGS
         Returns:
         --------
           list of up to n (wiki_id, title), from best to worst.
         """
-        scores = self._bm25_body(tokenize(query))
-        found = np.flatnonzero(scores)
-        return self._best(found, scores[found], n)
+        settings = {**SETTINGS, **changes}
+        tokens = tokenize(query)
+        # Every query word becomes a list of the words that count as a match for it.
+        if settings['stem']:
+            groups = [self.stem_groups.get(self.stem(word), [word]) for word in tokens]
+        else:
+            groups = [[word] for word in tokens]
 
-    def _bm25_body(self, tokens):
-        """ Returns an array with the BM25 score of every article. """
         scores = np.zeros(self.n_docs)
-        for word in tokens:
-            rows, tfs = self.postings('body', word)
+        self._add_bm25(scores, 'body', groups, settings['k1'], settings['b'])
+        for name in ('title', 'anchor'):
+            if settings[name]:
+                self._add_bm25(scores, name, groups, FIELD_K1, FIELD_B, settings[name])
+        found = np.flatnonzero(scores)
+        scores = (scores[found] + settings['pagerank'] * self.log_pageranks[found]
+                  + settings['pageview'] * self.log_pageviews[found])
+        return self._best(found, scores, n)
+
+    def _add_bm25(self, scores, name, groups, k1, b, weight=1):
+        """ Adds to scores the BM25 score of every article in one of the indices. """
+        for group in groups:
+            rows, tfs = self._merged_postings(name, group)
             df = len(rows)
             idf = np.log((self.n_docs - df + 0.5) / (df + 0.5) + 1)
-            scores[rows] += idf * tfs * (K1 + 1) / (tfs + self.bm25_length_norms[rows])
-        return scores
+            length_norms = k1 * (1 - b + b * self.relative_lengths[name][rows])
+            scores[rows] += weight * idf * tfs * (k1 + 1) / (tfs + length_norms)
+
+    def _merged_postings(self, name, words):
+        """ Like postings, for several words that are treated as the same word. """
+        lists = [self.postings(name, word) for word in words]
+        if len(lists) == 1:
+            return lists[0]
+        total_tfs = np.zeros(self.n_docs)
+        for rows, tfs in lists:
+            total_tfs[rows] += tfs
+        rows = np.flatnonzero(total_tfs)
+        return rows, total_tfs[rows]
 
     def _best(self, rows, scores, n):
         """ Returns the n articles with the highest scores as (wiki_id, title). """
