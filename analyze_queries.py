@@ -14,7 +14,6 @@ import numpy as np
 import pandas as pd
 from nltk.stem.porter import PorterStemmer
 
-from posting_reader import read_posting_list
 from search_backend import SearchEngine
 from tokenizer import tokenize
 
@@ -49,14 +48,9 @@ for query, wiki_ids in queries.items():
     # For each query word, how many of the relevant articles have it in the body.
     lines.append('Relevant articles that contain each query word:')
     for word in sorted(query_words):
-        locs = engine.index.posting_locs.get(word)
-        if locs is None:
-            lines.append(f'    {word}: not in the index')
-            continue
-        df = engine.index.df[word]
-        with_word, _ = read_posting_list(engine.postings_dir, locs, df)
-        share = np.isin(ids, with_word).mean()
-        lines.append(f'    {word}: {share:.0%}   (in {df:,} articles of the corpus)')
+        with_word, _ = engine.postings('body', word)
+        share = np.isin(rows, with_word).mean()
+        lines.append(f'    {word}: {share:.0%}   (in {len(with_word):,} articles of the corpus)')
 
     table.append({'query': query,
                   'relevant': len(ids),

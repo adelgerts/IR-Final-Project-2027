@@ -92,7 +92,7 @@ def search_title():
     if len(query) == 0:
       return jsonify(res)
     # BEGIN SOLUTION
-
+    res = engine.search_title(query)
     # END SOLUTION
     return jsonify(res)
 
@@ -122,7 +122,7 @@ def search_anchor():
     if len(query) == 0:
       return jsonify(res)
     # BEGIN SOLUTION
-    
+    res = engine.search_anchor(query)
     # END SOLUTION
     return jsonify(res)
 

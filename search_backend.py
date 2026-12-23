@@ -18,8 +18,9 @@ class SearchEngine:
         """ Loads everything that does not depend on the query.
             The posting lists stay on disk and are read for each query. """
         data_dir = Path(data_dir)
-        self.postings_dir = data_dir / 'postings_gcp'
-        self.index = InvertedIndex.read_index(self.postings_dir, 'index')
+        self.dirs = {name: data_dir / f'{name}_index' for name in ('title', 'anchor', 'body')}
+        self.indices = {name: InvertedIndex.read_index(path, 'index')
+                        for name, path in self.dirs.items()}
         self.doc_ids = np.load(data_dir / 'doc_ids.npy')
         self.doc_norms = np.load(data_dir / 'doc_norms.npy')
         doc_lengths = np.load(data_dir / 'doc_lengths.npy')
@@ -38,6 +39,21 @@ class SearchEngine:
         start, end = self.title_offsets[row], self.title_offsets[row + 1]
         return self.titles[start:end].decode('utf8')
 
+    def postings(self, name, word):
+        """ Reads the posting list of a word from one of the indices.
+        Parameters:
+        -----------
+          name: title, anchor or body
+        Returns:
+        --------
+          rows of the articles that have the word, and its tf in each of them.
+          Both are empty if the word is not in the index.
+        """
+        index = self.indices[name]
+        ids, tfs = read_posting_list(self.dirs[name], index.posting_locs.get(word, []),
+                                     index.df.get(word, 0))
+        return self.row_of[ids], tfs
+
     def search_body(self, query, n=100):
         """ Ranks articles by the cosine similarity between the tf-idf vector of
             the query and the tf-idf vector of the article body.
@@ -47,24 +63,42 @@ class SearchEngine:
         """
         tokens = tokenize(query)
         words = {word: count for word, count in Counter(tokens).items()
-                 if word in self.index.posting_locs}
+                 if word in self.indices['body'].df}
         if not words:
             return []
 
         scores = np.zeros(self.n_docs)
         query_squared_norm = 0
         for word, count in words.items():
-            df = self.index.df[word]
-            idf = np.log10(self.n_docs / df)
+            idf = np.log10(self.n_docs / self.indices['body'].df[word])
             query_weight = count / len(tokens) * idf
             query_squared_norm += query_weight ** 2
-            ids, tfs = read_posting_list(self.postings_dir, self.index.posting_locs[word], df)
+            rows, tfs = self.postings('body', word)
             # Add this word's part of the dot product to every article that has it.
-            scores[self.row_of[ids]] += query_weight * tfs * idf
+            scores[rows] += query_weight * tfs * idf
 
         found = np.flatnonzero(scores)
         cosine = scores[found] / (self.doc_norms[found] * np.sqrt(query_squared_norm))
         return self._best(found, cosine, n)
+
+    def search_title(self, query):
+        """ Ranks articles by how many distinct query words their title has. """
+        return self._count_words('title', query)
+
+    def search_anchor(self, query):
+        """ Ranks articles by how many distinct query words appear in the text of
+            the links that lead to them. """
+        return self._count_words('anchor', query)
+
+    def _count_words(self, name, query):
+        """ Returns ALL the articles that have a query word, as (wiki_id, title),
+            from the most distinct query words to the least. """
+        counts = np.zeros(self.n_docs, dtype=np.int32)
+        for word in set(tokenize(query)):
+            rows, _ = self.postings(name, word)
+            counts[rows] += 1
+        found = np.flatnonzero(counts)
+        return self._best(found, counts[found], len(found))
 
     def search(self, query, n=100):
         """ The main search. Ranks articles by the BM25 score of their body.
@@ -80,12 +114,9 @@ class SearchEngine:
         """ Returns an array with the BM25 score of every article. """
         scores = np.zeros(self.n_docs)
         for word in tokens:
-            if word not in self.index.posting_locs:
-                continue
-            df = self.index.df[word]
+            rows, tfs = self.postings('body', word)
+            df = len(rows)
             idf = np.log((self.n_docs - df + 0.5) / (df + 0.5) + 1)
-            ids, tfs = read_posting_list(self.postings_dir, self.index.posting_locs[word], df)
-            rows = self.row_of[ids]
             scores[rows] += idf * tfs * (K1 + 1) / (tfs + self.bm25_length_norms[rows])
         return scores
 
