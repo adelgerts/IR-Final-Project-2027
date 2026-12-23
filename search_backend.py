@@ -16,10 +16,14 @@ SETTINGS = {
     'title': 0, 'anchor': 0,        # weights of the BM25 scores of title and anchor text
     'pagerank': 0, 'pageview': 0,   # weights of log10(1 + value)
     'stem': False,                  # also match other forms of the query words
+    'coverage': 0,                  # how much to prefer bodies that have more of the query words
+    'title_match': 0,               # bonus for every query word in the title after the first
 }
 # BM25 parameters for title and anchor text, the defaults from Assignment 4.
 FIELD_K1 = 1.5
 FIELD_B = 0.75
+# Up to this many postings, sorting them is faster than going over all articles.
+MAX_POSTINGS_TO_SORT = 1_000_000
 
 
 class SearchEngine:
@@ -121,7 +125,7 @@ class SearchEngine:
     def search(self, query, n=100, **changes):
         """ The main search. The score of an article is the BM25 score of its body
             plus the weighted scores of its title, anchor text, PageRank and page
-            views. Only articles that match a query word are returned.
+            views (see SETTINGS). Only articles that match a query word are returned.
         Parameters:
         -----------
           changes: values to use instead of the ones in SETTINGS
@@ -138,32 +142,49 @@ class SearchEngine:
             groups = [[word] for word in tokens]
 
         scores = np.zeros(self.n_docs)
-        self._add_bm25(scores, 'body', groups, settings['k1'], settings['b'])
-        for name in ('title', 'anchor'):
-            if settings[name]:
-                self._add_bm25(scores, name, groups, FIELD_K1, FIELD_B, settings[name])
+        body_matches = self._add_bm25(scores, 'body', groups, settings['k1'], settings['b'])
+        if settings['coverage'] and groups:
+            scores *= (body_matches / len(groups)) ** settings['coverage']
+        if settings['title'] or settings['title_match']:
+            title_matches = self._add_bm25(scores, 'title', groups, FIELD_K1, FIELD_B,
+                                           settings['title'])
+            scores += settings['title_match'] * np.maximum(title_matches - 1, 0)
+        if settings['anchor']:
+            self._add_bm25(scores, 'anchor', groups, FIELD_K1, FIELD_B, settings['anchor'])
         found = np.flatnonzero(scores)
         scores = (scores[found] + settings['pagerank'] * self.log_pageranks[found]
                   + settings['pageview'] * self.log_pageviews[found])
         return self._best(found, scores, n)
 
     def _add_bm25(self, scores, name, groups, k1, b, weight=1):
-        """ Adds to scores the BM25 score of every article in one of the indices. """
+        """ Adds to scores the BM25 score of every article in one of the indices.
+        Returns:
+        --------
+          array with the number of query words that every article has in this index
+        """
+        matches = np.zeros(self.n_docs, dtype=np.float32)
         for group in groups:
             rows, tfs = self._merged_postings(name, group)
             df = len(rows)
             idf = np.log((self.n_docs - df + 0.5) / (df + 0.5) + 1)
             length_norms = k1 * (1 - b + b * self.relative_lengths[name][rows])
             scores[rows] += weight * idf * tfs * (k1 + 1) / (tfs + length_norms)
+            matches[rows] += 1
+        return matches
 
     def _merged_postings(self, name, words):
         """ Like postings, for several words that are treated as the same word. """
-        lists = [self.postings(name, word) for word in words]
+        lists = [self.postings(name, word) for word in words if word in self.indices[name].df]
+        if len(lists) == 0:
+            return self.postings(name, words[0])
         if len(lists) == 1:
             return lists[0]
-        total_tfs = np.zeros(self.n_docs)
-        for rows, tfs in lists:
-            total_tfs[rows] += tfs
+        rows = np.concatenate([rows for rows, _ in lists])
+        tfs = np.concatenate([tfs for _, tfs in lists])
+        if len(rows) <= MAX_POSTINGS_TO_SORT:
+            rows, positions = np.unique(rows, return_inverse=True)
+            return rows, np.bincount(positions, weights=tfs)
+        total_tfs = np.bincount(rows, weights=tfs, minlength=self.n_docs)
         rows = np.flatnonzero(total_tfs)
         return rows, total_tfs[rows]
 
