@@ -23,6 +23,8 @@ from inverted_index_gcp import InvertedIndex
 from posting_reader import read_posting_list
 
 DATA_DIR = Path.home() / 'data'
+# Stop if more than this part of the postings is missing from the index files.
+MAX_MISSING = 0.001
 
 
 def prepare_titles(corpus_uri, data_dir):
@@ -58,6 +60,7 @@ def prepare_norms_and_lengths(data_dir):
     n_docs = len(doc_ids)
     squared_norms = np.zeros(n_docs)
     lengths = np.zeros(n_docs)
+    cut_words = missing = 0
 
     # Go in the order the lists are stored on disk, to read the files in sequence.
     words = sorted(index.posting_locs, key=lambda word: index.posting_locs[word][0])
@@ -65,13 +68,21 @@ def prepare_norms_and_lengths(data_dir):
     for i, word in enumerate(words, 1):
         df = index.df[word]
         ids, tfs = read_posting_list(data_dir / 'postings_gcp', index.posting_locs[word], df)
+        if len(ids) < df:
+            cut_words += 1
+            missing += df - len(ids)
         rows = np.searchsorted(doc_ids, ids)
-        if rows[-1] >= n_docs or not np.array_equal(doc_ids[rows], ids):
+        if np.any(rows >= n_docs) or not np.array_equal(doc_ids[rows], ids):
             raise ValueError(f'The list of {word!r} has articles that are not in the corpus')
         squared_norms[rows] += (tfs * np.log10(n_docs / df)) ** 2
         lengths[rows] += tfs
         if i % 50000 == 0 or i == len(words):
             print(f'norms: {i:,}/{len(words):,} words, {time() - start:.0f} seconds', flush=True)
+
+    total = sum(index.df.values())
+    print(f'cut lists: {cut_words:,} words, {missing:,} of {total:,} postings are missing')
+    if missing > MAX_MISSING * total:
+        raise ValueError('Too much of the index is missing')
 
     np.save(data_dir / 'doc_norms.npy', np.sqrt(squared_norms))
     np.save(data_dir / 'doc_lengths.npy', lengths)

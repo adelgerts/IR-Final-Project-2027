@@ -21,17 +21,23 @@ def read_posting_list(postings_dir, locs, df):
       postings_dir: directory that holds the .bin files
       locs: the word's list of (file_name, offset), from index.posting_locs
       df: in how many documents the word appears
+
+    In our Assignment 3 index the last few KB of most buckets were never
+    written, so a few rare words have a partial or empty list. We return what is
+    there. prepare_data.py checks that only a negligible part is missing.
     """
     bytes_left = df * TUPLE_SIZE
     chunks = []
     for file_name, offset in locs:
         # The index stores the path inside the bucket. Only the name matters here.
-        with open(Path(postings_dir) / Path(file_name).name, 'rb') as f:
+        path = Path(postings_dir) / Path(file_name).name
+        if not path.exists():
+            break
+        with open(path, 'rb') as f:
             f.seek(offset)
             chunk = f.read(min(bytes_left, BLOCK_SIZE - offset))
         chunks.append(chunk)
         bytes_left -= len(chunk)
-    if bytes_left != 0:
-        raise ValueError(f'Posting list is cut short, {bytes_left} bytes missing: {locs}')
-    postings = np.frombuffer(b''.join(chunks), dtype=POSTING)
+    data = b''.join(chunks)
+    postings = np.frombuffer(data, dtype=POSTING, count=len(data) // TUPLE_SIZE)
     return postings['doc_id'].astype(np.int64), postings['tf'].astype(np.float64)
